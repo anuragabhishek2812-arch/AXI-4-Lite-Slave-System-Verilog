@@ -1,0 +1,326 @@
+// Code your design here
+//Design Code
+module axilite_s(
+ 
+    input  wire         s_axi_aclk,
+    input  wire         s_axi_aresetn,
+    input  wire         s_axi_awvalid,
+    output reg          s_axi_awready,
+  input  wire [31: 0] s_axi_awaddr,    //inputs and outputs w.r.t slave
+ 
+    input  wire         s_axi_wvalid,
+    output reg         s_axi_wready,
+    input  wire [31: 0] s_axi_wdata,
+ 
+    output reg         s_axi_bvalid,
+    input  wire         s_axi_bready,
+    output reg  [1: 0] s_axi_bresp,
+ 
+    input wire         s_axi_arvalid,
+    output reg         s_axi_arready,
+    input wire [31: 0] s_axi_araddr,
+ 
+    output reg         s_axi_rvalid,
+    input wire         s_axi_rready,
+    output reg [31: 0] s_axi_rdata,
+    output reg  [1: 0] s_axi_rresp
+    );
+ 
+localparam idle            = 0, 
+           send_waddr_ack  = 1,
+           send_raddr_ack  = 2,
+           send_wdata_ack  = 3,
+           update_mem      = 4,
+           send_wr_err     = 5,
+           send_wr_resp    = 6,    //10 states
+           gen_data        = 7,
+           send_rd_err     = 8,
+           send_rdata      = 9;
+         // int count=0;
+           
+  reg [3:0] state      = idle;  //if awready -->awvalid
+reg [3:0] next_state = idle;
+reg [1:0] count    = 0;
+reg [31:0] waddr, raddr, wdata, rdata;
+ 
+reg [31:0] mem [128];
+  
+  
+  
+  always @(posedge s_axi_aclk) begin
+    if(!s_axi_aresetn) begin
+      
+       s_axi_awready<=0;
+       s_axi_wready <=0;
+       s_axi_bvalid <=0;
+       s_axi_bresp <=0;
+      s_axi_arready <=0;
+      s_axi_rvalid <=0;
+      s_axi_rdata <=0;
+      s_axi_rresp <=0;
+      state <=idle;
+      next_state <=idle;
+      waddr<=0;
+      raddr<=0;
+      wdata<=0;
+      rdata<=0;  
+      state<=idle;
+      for(int i=0;i<128;i++)begin
+        mem[i]<=0;
+      end
+      
+    end
+    
+    else 
+      state<=next_state;
+    
+   end
+  
+  always @(*) begin
+    
+    case(state) 
+      
+      idle: begin
+        s_axi_bvalid<=1'b0;
+        s_axi_rvalid<=1'b0;
+        if(s_axi_awvalid) begin
+          next_state<=send_waddr_ack;
+          // s_axi_awready <= 1'b1;
+          // waddr<=s_axi_awaddr;
+        end
+       else if(s_axi_arvalid) begin
+          next_state<=send_raddr_ack; 
+        end
+       else next_state<=idle;
+        
+        
+      end
+        send_waddr_ack: begin 
+          s_axi_awready <= 1'b1;
+           waddr<=s_axi_awaddr;
+          if(s_axi_wvalid) begin
+            
+             next_state<=send_wdata_ack;
+             //s_axi_wready <=1'b1;
+             //wdata <= s_axi_wdata;
+            
+          end
+        else next_state <= send_waddr_ack;
+      end
+        
+      send_wdata_ack: begin
+        s_axi_awready<=1'b0;
+        s_axi_wready <= 1'b1;
+        wdata<=s_axi_wdata;
+        
+        if(waddr<128) begin
+          next_state <= update_mem;
+          mem[waddr] <= wdata;
+        end
+        else begin next_state <= send_wr_err;
+           // s_axi_bvalid <=1'b0; 
+            //s_axi_bresp <=2'b11;
+        end
+        
+       end
+        
+        update_mem : begin
+            s_axi_wready <= 1'b0;
+            mem[waddr] <= wdata;
+            next_state <= send_wr_resp;
+          end
+        
+        
+        send_wr_resp : begin
+          s_axi_bvalid <= 1'b1;
+          s_axi_bresp <=2'b00;   //valid address response
+          if(s_axi_bready) next_state<=idle;
+          else next_state<=send_wr_resp;
+        end
+        
+      send_wr_err : begin
+         s_axi_wready <= 1'b0;
+        s_axi_bvalid <=1'b0;
+        s_axi_bresp <=2'b11;  //invalid address response
+        s_axi_wready <= 1'b0;
+        if(s_axi_bready) next_state<=idle;
+        
+      end
+        //READING
+      send_raddr_ack : begin
+        s_axi_arready <=1'b1;
+        raddr <= s_axi_araddr;
+        next_state<=gen_data; 
+      end
+      
+      gen_data: begin
+         s_axi_arready <=1'b0;
+        if(raddr<128)
+        begin
+          if(count<2) begin
+            rdata <= mem[raddr];
+            next_state <= gen_data;
+            count <= count + 1;
+            end
+          else
+            begin
+               s_axi_rvalid <= 1'b1;
+                s_axi_rdata  <= rdata;
+                s_axi_rresp  <= 2'b00; // valid address
+              if(s_axi_rready) next_state<=idle;
+              else next_state<=gen_data;
+              
+            end
+          
+        end
+        
+        else next_state<= send_rd_err;
+        
+        
+      end
+      
+      send_rd_err:
+      begin
+        s_axi_rvalid <= 1'b0;
+        s_axi_rresp  <= 2'b11; //invalid address
+        if(s_axi_rready) next_state<=idle;
+        else next_state<=send_rd_err;    
+      end
+        
+      default:begin
+        next_state<=idle;
+         s_axi_awready<=0;
+         s_axi_wready <=0;
+         s_axi_bvalid <=0;
+         s_axi_bresp <=0;
+         s_axi_arready <=0;
+         s_axi_rvalid <=0;
+         s_axi_rdata <=0;
+         s_axi_rresp <=2'b01;
+      
+      end
+    endcase   
+  end
+      
+      
+ endmodule
+      
+
+
+
+//Testbench
+
+module tb_axilite_s;
+ 
+  // Testbench signals
+  reg         tb_s_axi_aclk    = 0;
+  reg         tb_s_axi_aresetn = 0;
+  reg         tb_s_axi_awvalid = 0;
+  wire        tb_s_axi_awready;
+  reg [31:0]  tb_s_axi_awaddr  = 0;
+ 
+  reg         tb_s_axi_wvalid  = 0;
+  wire        tb_s_axi_wready;
+  reg [31:0]  tb_s_axi_wdata   = 0;
+ 
+  wire        tb_s_axi_bvalid;
+  reg         tb_s_axi_bready  = 0;
+  wire [1:0]  tb_s_axi_bresp;
+ 
+  reg         tb_s_axi_arvalid = 0;
+  wire        tb_s_axi_arready;
+  reg [31:0]  tb_s_axi_araddr  = 0;
+ 
+  wire        tb_s_axi_rvalid;
+  reg         tb_s_axi_rready  = 0;
+  wire [31:0] tb_s_axi_rdata;
+  wire [1:0]  tb_s_axi_rresp;
+ 
+  // Instantiate the DUT
+   axilite_s uut (
+    .s_axi_aclk(tb_s_axi_aclk),
+    .s_axi_aresetn(tb_s_axi_aresetn),
+    .s_axi_awvalid(tb_s_axi_awvalid),
+    .s_axi_awready(tb_s_axi_awready),
+    .s_axi_awaddr(tb_s_axi_awaddr),
+    .s_axi_wvalid(tb_s_axi_wvalid),
+    .s_axi_wready(tb_s_axi_wready),
+    .s_axi_wdata(tb_s_axi_wdata),
+    .s_axi_bvalid(tb_s_axi_bvalid),
+    .s_axi_bready(tb_s_axi_bready),
+    .s_axi_bresp(tb_s_axi_bresp),
+    .s_axi_arvalid(tb_s_axi_arvalid),
+    .s_axi_arready(tb_s_axi_arready),
+    .s_axi_araddr(tb_s_axi_araddr),
+    .s_axi_rvalid(tb_s_axi_rvalid),
+    .s_axi_rready(tb_s_axi_rready),
+    .s_axi_rdata(tb_s_axi_rdata),
+    .s_axi_rresp(tb_s_axi_rresp)
+  );
+ 
+  
+  // Generate clock signal
+  initial begin
+    tb_s_axi_aclk = 0;
+  end
+    
+    always #5 tb_s_axi_aclk = ~tb_s_axi_aclk; // 100 MHz clock
+  
+ 
+  // Test stimulus
+  initial begin
+    // Initialize signal
+    tb_s_axi_aresetn = 0;
+    // Reset the design
+    repeat(5) @(posedge tb_s_axi_aclk);
+    tb_s_axi_aresetn = 1;
+    
+    // Write transaction
+    repeat(2) @(posedge tb_s_axi_aclk);
+    tb_s_axi_awvalid = 1;
+    tb_s_axi_awaddr = 32'h05;
+    repeat(2) @(posedge tb_s_axi_aclk);
+    tb_s_axi_wvalid = 1;
+    tb_s_axi_wdata = 32'hC0DECAFE;
+    @(negedge tb_s_axi_awready);
+    tb_s_axi_awvalid = 0;
+ 
+    //repeat(2) @(posedge tb_s_axi_aclk);
+    //tb_s_axi_wvalid = 1;
+    //tb_s_axi_wdata = 32'hC0DECAFE;
+    @(negedge tb_s_axi_wready);
+    tb_s_axi_wvalid = 0;
+ 
+    // Write response ready
+    repeat(2) @(posedge tb_s_axi_aclk);
+    tb_s_axi_bready = 1;
+    @(negedge tb_s_axi_bvalid);
+   // @(posedge tb_s_axi_aclk);
+    tb_s_axi_bready = 0;
+ //correct until here
+    // Read transaction
+    repeat(2) @(posedge tb_s_axi_aclk);
+    tb_s_axi_arvalid = 1;
+    tb_s_axi_araddr = 32'h06;
+     //@(posedge tb_s_axi_aclk);
+     //tb_s_axi_rready = 1;
+    @(negedge tb_s_axi_arready);
+    tb_s_axi_arvalid = 0;
+ 
+    // Read data ready
+    @(posedge tb_s_axi_aclk);
+     tb_s_axi_rready = 1;
+    @(negedge tb_s_axi_rvalid);
+    tb_s_axi_rready = 0;
+ 
+    // End of test
+   // #100 $finish;
+    //$finish;
+  end
+ initial  begin 
+   // $monitor("datain =%0d,time =%0t ,done=%0d,output=%0d",datain,$time,done,T1.D1.Y);
+    $dumpfile("dump.vcd");
+    $dumpvars;
+     #500 $finish;
+  end
+endmodule
